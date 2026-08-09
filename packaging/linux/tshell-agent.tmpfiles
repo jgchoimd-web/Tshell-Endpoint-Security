@@ -1,0 +1,4 @@
+# Type Path                         Mode User   Group  Age Argument
+d      /etc/tshell                  0750 root   tshell -   -
+d      /var/lib/tshell              0700 tshell tshell -   -
+d      /var/lib/tshell/quarantine   0700 tshell tshell -   -

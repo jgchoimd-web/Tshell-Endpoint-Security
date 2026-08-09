@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "tshell.script.powershell_download_execute",
+      "name": "PowerShell download-and-execute chain",
+      "description": "PowerShell content combines a network download primitive with dynamic execution.",
+      "severity": "medium",
+      "confidence": 0.78,
+      "enabled": true,
+      "match_mode": "all",
+      "patterns": [
+        {
+          "type": "literal",
+          "value": "DownloadString",
+          "case_insensitive": true
+        },
+        {
+          "type": "literal",
+          "value": "Invoke-Expression",
+          "case_insensitive": true
+        }
+      ]
+    },
+    {
+      "id": "tshell.script.network_pipe_shell",
+      "name": "Network response piped to shell",
+      "description": "Shell content includes curl and the byte sequence for a pipe into sh.",
+      "severity": "medium",
+      "confidence": 0.76,
+      "enabled": true,
+      "match_mode": "all",
+      "patterns": [
+        {
+          "type": "literal",
+          "value": "curl ",
+          "case_insensitive": true
+        },
+        {
+          "type": "hex",
+          "value": "7c 20 73 68"
+        }
+      ]
+    },
+    {
+      "id": "tshell.test.eicar_sha256",
+      "name": "EICAR test file hash",
+      "description": "Standard harmless EICAR antivirus test file SHA-256.",
+      "severity": "critical",
+      "confidence": 1.0,
+      "enabled": true,
+      "match_mode": "any",
+      "patterns": [
+        {
+          "type": "sha256",
+          "value": "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"
+        }
+      ]
+    }
+  ]
+}

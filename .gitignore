@@ -1,0 +1,13 @@
+/target/
+/frontend/node_modules/
+/frontend/dist/
+/data/
+/.tshell/
+/.env
+/.env.*
+!.env.example
+*.log
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db

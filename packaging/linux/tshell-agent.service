@@ -1,0 +1,69 @@
+[Unit]
+Description=Tshell Endpoint Security portable agent
+After=local-fs.target
+ConditionFileIsExecutable=/usr/libexec/tshell/tshell-agent
+ConditionPathExists=/etc/tshell/tshell.toml
+StartLimitIntervalSec=5min
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=tshell
+Group=tshell
+ExecStart=/usr/libexec/tshell/tshell-agent --config /etc/tshell/tshell.toml serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+UMask=0077
+
+# Verdicts come from the bundled Tshell scanner and local rules. Filesystem
+# syscalls read bytes/metadata for snapshot comparison; no external AV,
+# fanotify, or BPF verdict is used.
+# The watcher needs to traverse configured trees, but it does not receive
+# CAP_SYS_ADMIN and cannot install fanotify permission or BPF hooks.
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+
+StateDirectory=tshell
+StateDirectoryMode=0700
+RuntimeDirectory=tshell
+RuntimeDirectoryMode=0700
+ReadWritePaths=-/var/lib/tshell
+ReadWritePaths=-/run/tshell
+
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# The portable API is loopback-only. A future updater needs a separately
+# reviewed network policy instead of silently widening this unit.
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+LimitCORE=0
+LimitNOFILE=65536
+TasksMax=256
+MemoryHigh=768M
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target
