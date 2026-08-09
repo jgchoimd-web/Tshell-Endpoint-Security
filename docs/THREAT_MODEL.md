@@ -39,7 +39,7 @@ Malicious local web content may attempt DNS rebinding or cross-origin requests, 
 
 ### Quarantine and restore
 
-The highest-risk stories are arbitrary-file read/write through traversal, symlink or reparse-point races, swapping a file after it was scanned, executing directly from quarantine, restoring over a protected file, and metadata tampering. Storage is content-addressed, non-executable where the platform permits, and separate from the original tree; file hashes are revalidated; restore rejects collisions and unsafe paths. Production storage should use an authenticated encrypted container and OS-backed keys.
+The highest-risk stories are arbitrary-file read/write through traversal, symlink or reparse-point races, swapping a file after it was scanned, executing directly from quarantine, restoring over a protected file, and metadata tampering. Storage is content-addressed, non-executable where the platform permits, and separate from the original tree; file hashes are revalidated; restore rejects collisions and unsafe paths. Reads open the link itself rather than its target on every platform (`O_NOFOLLOW`, `FILE_FLAG_OPEN_REPARSE_POINT`), quarantine renames the source aside before copying so the inspected bytes and the deleted name are the same object, restore refuses a destination whose final component names an NTFS alternate data stream, and restored Unix permissions drop set-user-ID, set-group-ID, and sticky bits. Quarantine metadata is still trusted input to restore: an attacker who can already write the store directory can choose a restore destination, so that directory's ownership and mode remain a load-bearing control. Production storage should use an authenticated encrypted container and OS-backed keys.
 
 ### Updates and supply chain
 

@@ -29,7 +29,10 @@ flowchart LR
 
 ## Detection pipeline
 
-1. Validate that the target is a regular file and reject symlink traversal.
+1. Validate that the target is a regular file and reject symlink traversal. The
+   open itself is link-safe (`O_NOFOLLOW` on Unix,
+   `FILE_FLAG_OPEN_REPARSE_POINT` on Windows), so a reparse point swapped in
+   after the metadata check cannot redirect the read to another file.
 2. Enforce configured size and deadline limits.
 3. Read the file once where possible while computing SHA-256.
 4. Identify content from magic bytes rather than trusting the extension.
@@ -42,13 +45,23 @@ Confirmed high-confidence detections may be quarantined. Medium-confidence findi
 
 ## OS sensor strategy
 
-The current portable sensor uses user-space filesystem notifications on Windows, Linux, and macOS. It is useful for rapid detection but cannot reliably stop execution before the file is opened.
+The current portable sensor is a Tshell-owned polling loop: it walks the
+configured watch roots on a bounded schedule, fingerprints regular files from
+ordinary filesystem metadata, and diffs consecutive snapshots. It subscribes to
+no operating-system notification or security-event API, so its coverage is
+defined entirely by the snapshot interval and the traversal limits.
+
+That has explicit consequences which must never be presented as real-time
+protection: a file created and deleted between two snapshots is never observed,
+a change that restores both size and timestamps is only caught by the periodic
+full SHA-256 reconciliation pass, and nothing here can stop execution before a
+file is opened.
 
 | Platform | Portable MVP | Production enforcement path | Deployment constraint |
 | --- | --- | --- | --- |
-| Windows | Filesystem watcher and on-demand scan | ETW telemetry, AMSI providers, signed Filter Manager minifilter | Microsoft-assigned altitude, driver signing, HLK/HVCI validation |
-| Linux | Filesystem watcher and on-demand scan | `fanotify` permission events; optional eBPF/LSM telemetry and policy | root/CAP_SYS_ADMIN, kernel feature detection, queue-overflow handling |
-| macOS | Filesystem watcher and on-demand scan | Endpoint Security System Extension `AUTH`/`NOTIFY` events | Apple managed entitlement, Developer ID, notarization, user/MDM approval |
+| Windows | Periodic snapshot diff and on-demand scan | ETW telemetry, AMSI providers, signed Filter Manager minifilter | Microsoft-assigned altitude, driver signing, HLK/HVCI validation |
+| Linux | Periodic snapshot diff and on-demand scan | `fanotify` permission events; optional eBPF/LSM telemetry and policy | root/CAP_SYS_ADMIN, kernel feature detection, queue-overflow handling |
+| macOS | Periodic snapshot diff and on-demand scan | Endpoint Security System Extension `AUTH`/`NOTIFY` events | Apple managed entitlement, Developer ID, notarization, user/MDM approval |
 
 Native callbacks should only identify an object, consult a bounded verdict cache, and allow/deny. Complex parsers and cloud requests never run on an OS authorization deadline.
 

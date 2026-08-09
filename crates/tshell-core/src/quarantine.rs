@@ -666,7 +666,23 @@ fn validate_destination_shape(path: &Path) -> Result<(), QuarantineError> {
     {
         return Err(QuarantineError::InvalidDestination(path.to_path_buf()));
     }
+    // On Windows a colon in the final component names an NTFS alternate data
+    // stream. `notes.txt:payload` would attach a stream to an existing file
+    // while the "destination already exists" guard still saw a free name, so a
+    // restore could modify a file it was never allowed to replace.
+    if windows_stream_suffix(path) {
+        return Err(QuarantineError::InvalidDestination(path.to_path_buf()));
+    }
     Ok(())
+}
+
+/// True when the final path component names an NTFS alternate data stream.
+/// Checked on every platform so a metadata file written on Windows cannot be
+/// replayed through an agent running elsewhere.
+fn windows_stream_suffix(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.contains(':'))
 }
 
 fn ensure_no_symlink_components(path: &Path) -> Result<(), QuarantineError> {
@@ -709,7 +725,20 @@ fn open_read_no_follow(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-#[cfg(not(unix))]
+/// Windows equivalent of `O_NOFOLLOW`; see the scanner for the rationale.
+/// Quarantine additionally renames the source aside first, but opening the
+/// reparse point rather than its target removes the remaining swap window.
+#[cfg(windows)]
+fn open_read_no_follow(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn open_read_no_follow(path: &Path) -> io::Result<File> {
     OpenOptions::new().read(true).open(path)
 }
@@ -910,6 +939,34 @@ mod tests {
         let listing = store.list_report(2).unwrap();
         assert_eq!(listing.entries.len(), 2);
         assert!(listing.truncated);
+    }
+
+    #[test]
+    fn refuses_a_restore_destination_naming_an_alternate_data_stream() {
+        let temp = tempdir().unwrap();
+        let store = QuarantineManager::new(temp.path().join("store")).unwrap();
+        let source = temp.path().join("sample.bin");
+        fs::write(&source, b"payload").unwrap();
+        let entry = store.quarantine_file(&source, None).unwrap();
+
+        // `sample.bin:payload` would write an NTFS stream onto `sample.bin`
+        // without ever tripping the destination-exists guard.
+        let stream = temp.path().join("sample.bin:payload");
+        assert!(matches!(
+            store.restore(
+                entry.id,
+                RestoreOptions {
+                    destination: Some(stream),
+                    overwrite: false,
+                },
+            ),
+            Err(QuarantineError::InvalidDestination(_))
+        ));
+
+        // The ordinary destination still works, so the guard is not overbroad.
+        let restored = store.restore(entry.id, RestoreOptions::default()).unwrap();
+        assert_eq!(restored.state, QuarantineState::Restored);
+        assert_eq!(fs::read(&source).unwrap(), b"payload");
     }
 
     #[test]

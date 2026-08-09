@@ -1243,10 +1243,28 @@ fn open_regular_no_follow(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-#[cfg(not(unix))]
+/// Windows equivalent of `O_NOFOLLOW`.
+///
+/// `symlink_metadata` is checked immediately before opening, but on its own that
+/// leaves a window in which an attacker who can write the containing directory
+/// swaps the file for a junction or symlink and makes the scanner read a
+/// different file. `FILE_FLAG_OPEN_REPARSE_POINT` closes the window by opening
+/// the reparse point itself instead of its target, so a swapped path fails to
+/// produce the target's contents.
+#[cfg(windows)]
 fn open_regular_no_follow(path: &Path) -> io::Result<File> {
-    // symlink_metadata is checked immediately before opening. Windows callers
-    // should additionally protect writable directories with service-only ACLs.
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_regular_no_follow(path: &Path) -> io::Result<File> {
+    // symlink_metadata is checked immediately before opening. Callers on such
+    // platforms should additionally protect writable directories with ACLs.
     File::open(path)
 }
 
