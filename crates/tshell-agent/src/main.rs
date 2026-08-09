@@ -43,6 +43,10 @@ enum Command {
         /// Serve this SPA directory on the same origin; missing directories fall back to API-only.
         #[arg(long)]
         ui_dir: Option<PathBuf>,
+        /// Open the dashboard in a native operating-system window instead of
+        /// printing a URL for a browser. Requires the `desktop` build feature.
+        #[arg(long)]
+        window: bool,
     },
     /// Recursively scan one file or directory on demand.
     Scan {
@@ -94,12 +98,16 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let mut config = load_config(&cli.config)?;
     match cli.command {
-        Command::Serve { bind, ui_dir } => {
+        Command::Serve {
+            bind,
+            ui_dir,
+            window,
+        } => {
             if let Some(bind) = bind {
                 config.server.bind = bind;
             }
             config.validate()?;
-            serve(config, ui_dir).await
+            serve(config, ui_dir, window).await
         }
         Command::Scan { path, quarantine } => {
             let state = AgentState::from_config(&config)?;
@@ -124,10 +132,17 @@ fn load_config(path: &Path) -> Result<AgentConfig> {
     }
 }
 
-async fn serve(config: AgentConfig, ui_dir: Option<PathBuf>) -> Result<()> {
-    if config.server.bearer_token.is_none() && !std::io::stdout().is_terminal() {
+async fn serve(config: AgentConfig, ui_dir: Option<PathBuf>, window: bool) -> Result<()> {
+    // A native window receives its token by injection, so there is no captured
+    // stdout to leak it to and no reason to demand a configured secret.
+    if config.server.bearer_token.is_none() && !window && !std::io::stdout().is_terminal() {
         bail!(
             "non-interactive serve requires server.bearer_token in a service-only config file; refusing to write an ephemeral secret to captured stdout"
+        );
+    }
+    if window && !cfg!(feature = "desktop") {
+        bail!(
+            "--window requires a build with the `desktop` feature: cargo run -p tshell-agent --features desktop -- --config <path> serve --window"
         );
     }
     let state = AgentState::from_config(&config)?;
@@ -150,6 +165,9 @@ async fn serve(config: AgentConfig, ui_dir: Option<PathBuf>) -> Result<()> {
     };
 
     let runtime = build_app(state, &config.server, ui_dir)?;
+    if window {
+        return serve_with_window(runtime, config.server.bind, watch_task).await;
+    }
     if runtime.generated_token {
         // URL fragments are not sent in HTTP requests or access logs. This is
         // intentionally printed once to the controlling terminal, not tracing.
@@ -163,6 +181,51 @@ async fn serve(config: AgentConfig, ui_dir: Option<PathBuf>) -> Result<()> {
         task.abort();
     }
     result
+}
+
+/// Serve the API on background tasks and own the main thread with the window
+/// event loop, which most platforms require.
+#[cfg(feature = "desktop")]
+async fn serve_with_window(
+    runtime: tshell_agent::api::ApiRuntime,
+    bind: SocketAddr,
+    watch_task: Option<tokio::task::JoinHandle<()>>,
+) -> Result<()> {
+    let token = runtime.bearer_token.clone();
+    let server = tokio::spawn(async move { api::serve(runtime.router, bind).await });
+
+    // Wait for the listener to accept before showing a window, so the first
+    // load cannot race the bind and render a connection error.
+    wait_for_listener(bind).await?;
+    let result = tokio::task::block_in_place(|| tshell_agent::desktop::run_window(bind, &token));
+
+    server.abort();
+    if let Some(task) = watch_task {
+        task.abort();
+    }
+    result
+}
+
+#[cfg(not(feature = "desktop"))]
+async fn serve_with_window(
+    _runtime: tshell_agent::api::ApiRuntime,
+    _bind: SocketAddr,
+    _watch_task: Option<tokio::task::JoinHandle<()>>,
+) -> Result<()> {
+    bail!("this binary was built without the `desktop` feature")
+}
+
+#[cfg(feature = "desktop")]
+async fn wait_for_listener(bind: SocketAddr) -> Result<()> {
+    use std::time::Duration;
+
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(bind).await.is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    bail!("the local API did not start listening on {bind}")
 }
 
 fn spawn_watcher(

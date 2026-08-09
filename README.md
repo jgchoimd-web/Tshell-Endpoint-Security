@@ -29,6 +29,29 @@ pnpm --dir frontend build
 cargo run -p tshell-agent -- --config config/tshell.toml serve --ui-dir frontend/dist
 ```
 
+### 네이티브 창으로 실행
+
+브라우저 없이 운영체제 창으로 대시보드를 열 수 있습니다.
+
+```powershell
+pnpm --dir frontend build
+cargo run -p tshell-agent --features desktop -- --config config/tshell.toml serve --window
+```
+
+창은 운영체제가 제공하는 웹뷰(Windows WebView2, macOS WKWebView, Linux WebKitGTK)를
+호스트로 사용합니다. 손으로 작성한 네이티브 위젯 UI가 아니라 기존 대시보드를 그대로
+담은 것이지만, 주소창·탭·확장 프로그램이 없고 사용자의 브라우저 프로필과 분리됩니다.
+
+보안상 브라우저 방식보다 나은 점이 있습니다. 토큰을 URL 조각이 아니라 페이지 로드
+전 주입으로 전달하므로 브라우저 기록이나 세션 복원 파일에 남지 않고, 웹뷰는 루프백
+출처 밖으로 이동할 수 없으며 팝업은 거부됩니다.
+
+`desktop` 기능은 기본값이 아닙니다. Linux에서 WebKitGTK 개발 패키지를 요구하므로
+기본 빌드에 넣으면 해당 패키지가 없는 환경의 `cargo test --workspace`가 깨집니다.
+`--window` 없이 빌드하면 의존성 자체가 컴파일되지 않습니다.
+
+### 브라우저로 실행
+
 대화형 터미널에서는 에이전트가 일회성 부트스트랩 URL을 한 번 출력합니다. 그 URL을 같은 컴퓨터의 브라우저에서 여십시오. 기본 설정은 감시 경로가 비어 있어 온디맨드 검사만 가능한 `degraded` 상태입니다. 실시간 관찰이 필요하면 [config/tshell.toml](config/tshell.toml)의 `watch_paths`에 명시적인 로컬 디렉터리를 추가하십시오.
 
 CLI에서 바로 검사할 수도 있습니다.

@@ -18,9 +18,26 @@ const JSON_HEADERS = {
 
 let runtimeApiToken = ''
 
+declare global {
+  interface Window {
+    /**
+     * Set by the native desktop host before the page loads. Delivering the
+     * token this way keeps it out of the URL, and therefore out of browser
+     * history and session restore files.
+     */
+    __TSHELL_TOKEN__?: string
+  }
+}
+
+function nativeHostToken(): string {
+  if (typeof window === 'undefined') return ''
+  const injected = window.__TSHELL_TOKEN__
+  return typeof injected === 'string' ? injected.trim() : ''
+}
+
 function authHeaders(): Record<string, string> {
   const developmentToken = import.meta.env.DEV ? import.meta.env.VITE_TSHELL_API_TOKEN || '' : ''
-  const token = runtimeApiToken || developmentToken
+  const token = runtimeApiToken || nativeHostToken() || developmentToken
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
