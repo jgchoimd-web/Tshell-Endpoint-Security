@@ -31,12 +31,37 @@ export interface AgentStatus {
 
 export type EventSeverity = 'info' | 'success' | 'warning' | 'critical'
 
+/** One explainable reason the engine reached its verdict. */
+export interface DetectionSignal {
+  code: string
+  title: string
+  explanation: string
+  severity: string
+  confidence: number | null
+}
+
+/**
+ * Evidence the agent already reports for a detection. Presenting it is what
+ * separates an explained verdict from an unaccountable one.
+ */
+export interface DetectionEvidence {
+  path: string | null
+  verdict: string | null
+  sha256: string | null
+  sizeBytes: number | null
+  entropy: number | null
+  /** The engine only inspected a prefix, so absence of a signal proves less. */
+  contentTruncated: boolean
+  signals: DetectionSignal[]
+}
+
 export interface SecurityEvent {
   id: string
   message: string
   occurredAt: string | null
   severity: EventSeverity
   category: string | null
+  evidence: DetectionEvidence | null
 }
 
 export interface QuarantineItem {

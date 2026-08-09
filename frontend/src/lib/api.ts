@@ -1,5 +1,7 @@
 import type {
   AgentStatus,
+  DetectionEvidence,
+  DetectionSignal,
   EventSeverity,
   QuarantineItem,
   QuarantineListing,
@@ -281,6 +283,43 @@ function normalizeSeverity(value: unknown): EventSeverity {
   return 'info'
 }
 
+/** Bound what a single event can render, so a noisy result cannot flood the UI. */
+const MAX_SIGNALS_SHOWN = 8
+
+function normalizeSignals(value: unknown): DetectionSignal[] {
+  if (!Array.isArray(value)) return []
+  return value.slice(0, MAX_SIGNALS_SHOWN).flatMap((item) => {
+    const source = asRecord(item)
+    const title = firstString(source, ['title'])
+    const code = firstString(source, ['code'])
+    if (!title && !code) return []
+    return [
+      {
+        code: code ?? 'unknown',
+        title: title ?? code ?? '',
+        explanation: firstString(source, ['explanation']) ?? '',
+        severity: firstString(source, ['severity']) ?? 'info',
+        confidence: asNumber(source.confidence),
+      },
+    ]
+  })
+}
+
+function normalizeEvidence(result: Record<string, unknown>): DetectionEvidence | null {
+  const signals = normalizeSignals(result.signals)
+  const sha256 = firstString(result, ['sha256'])
+  if (signals.length === 0 && !sha256) return null
+  return {
+    path: firstString(result, ['path', 'file_path']),
+    verdict: firstString(result, ['verdict']),
+    sha256,
+    sizeBytes: firstNumber(result, ['size_bytes']),
+    entropy: asNumber(result.content_entropy),
+    contentTruncated: firstBoolean(result, ['content_inspection_truncated']) ?? false,
+    signals,
+  }
+}
+
 function normalizeEvents(payload: unknown): SecurityEvent[] {
   return collection(payload, ['events', 'items', 'data']).flatMap((item, index) => {
     const source = asRecord(item)
@@ -378,6 +417,7 @@ function normalizeEvents(payload: unknown): SecurityEvent[] {
         ]),
         severity: normalizeSeverity(severitySource),
         category: firstString(source, ['category', 'type', 'kind', 'event_type']),
+        evidence: type === 'detection' ? normalizeEvidence(result) : null,
       },
     ]
   })

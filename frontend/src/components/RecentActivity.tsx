@@ -1,5 +1,88 @@
-import type { ConnectionState, EventSeverity, SecurityEvent } from '../types/api'
+import type {
+  ConnectionState,
+  DetectionEvidence,
+  EventSeverity,
+  SecurityEvent,
+} from '../types/api'
 import { Icon, type IconName } from './Icon'
+
+const signalSeverityLabels: Record<string, string> = {
+  critical: '치명적',
+  high: '높음',
+  medium: '보통',
+  low: '낮음',
+  info: '정보',
+}
+
+function formatBytes(value: number): string {
+  if (value < 1024) return `${value.toLocaleString('ko-KR')} B`
+  const units = ['KiB', 'MiB', 'GiB']
+  let size = value / 1024
+  let unit = 0
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024
+    unit += 1
+  }
+  return `${size.toFixed(1)} ${units[unit]}`
+}
+
+/**
+ * The agent already reports why it reached a verdict. Rendering that is what
+ * lets an operator judge a detection instead of trusting it blindly.
+ */
+function DetectionEvidencePanel({ evidence }: { evidence: DetectionEvidence }) {
+  const summary =
+    evidence.signals.length > 0 ? `탐지 근거 ${evidence.signals.length}건` : '파일 정보'
+  return (
+    <details className="evidence">
+      <summary>{summary}</summary>
+      <div className="evidence__body">
+        {evidence.path && <p className="evidence__path">{evidence.path}</p>}
+        {evidence.signals.length > 0 && (
+          <ul className="evidence__signals">
+            {evidence.signals.map((signal, index) => (
+              <li key={`${signal.code}-${index}`} data-severity={signal.severity}>
+                <strong>{signal.title}</strong>
+                {signal.explanation && <span>{signal.explanation}</span>}
+                <small>
+                  {signalSeverityLabels[signal.severity] ?? signal.severity}
+                  {signal.confidence !== null &&
+                    ` · 신뢰도 ${Math.round(signal.confidence * 100)}%`}
+                  {` · ${signal.code}`}
+                </small>
+              </li>
+            ))}
+          </ul>
+        )}
+        <dl className="evidence__meta">
+          {evidence.sha256 && (
+            <div>
+              <dt>SHA-256</dt>
+              <dd>{evidence.sha256}</dd>
+            </div>
+          )}
+          {evidence.sizeBytes !== null && (
+            <div>
+              <dt>크기</dt>
+              <dd>{formatBytes(evidence.sizeBytes)}</dd>
+            </div>
+          )}
+          {evidence.entropy !== null && (
+            <div>
+              <dt>엔트로피</dt>
+              <dd>{evidence.entropy.toFixed(2)} bits/byte</dd>
+            </div>
+          )}
+        </dl>
+        {evidence.contentTruncated && (
+          <p className="evidence__caveat">
+            파일이 검사 한도를 넘어 앞부분만 분석했습니다. 신호가 없다고 안전이 보장되지는 않습니다.
+          </p>
+        )}
+      </div>
+    </details>
+  )
+}
 
 interface RecentActivityProps {
   connection: ConnectionState
@@ -48,6 +131,7 @@ export function RecentActivity({
               <div className="activity-row__copy">
                 <span>{event.message}</span>
                 {expanded && event.category && <small>{event.category}</small>}
+                {event.evidence && <DetectionEvidencePanel evidence={event.evidence} />}
               </div>
               <time dateTime={event.occurredAt ?? undefined}>
                 {formatTimestamp(event.occurredAt, expanded)}

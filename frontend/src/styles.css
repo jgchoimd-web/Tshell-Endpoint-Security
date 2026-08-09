@@ -789,6 +789,131 @@ button:disabled {
   white-space: nowrap;
 }
 
+/* Detection evidence: collapsed by default so the shell stays calm, and the
+   plate colours are reused so an expanded panel still reads as one system. */
+.evidence {
+  margin-top: 4px;
+}
+
+.evidence > summary {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 2px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 10px;
+  list-style: none;
+}
+
+.evidence > summary::-webkit-details-marker {
+  display: none;
+}
+
+.evidence > summary:hover,
+.evidence > summary:focus-visible {
+  border-color: var(--amber);
+  color: var(--amber-bright);
+}
+
+.evidence__body {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--surface-deep);
+}
+
+.evidence__path {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.evidence__signals {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  gap: 8px;
+  list-style: none;
+}
+
+.evidence__signals > li {
+  display: flex;
+  flex-direction: column;
+  padding-left: 9px;
+  border-left: 2px solid var(--border);
+  gap: 2px;
+}
+
+.evidence__signals > li[data-severity="critical"] {
+  border-left-color: var(--danger);
+}
+
+.evidence__signals > li[data-severity="high"] {
+  border-left-color: var(--amber-bright);
+}
+
+.evidence__signals > li[data-severity="medium"] {
+  border-left-color: var(--amber);
+}
+
+.evidence__signals > li > strong {
+  font-size: 12px;
+}
+
+.evidence__signals > li > span {
+  color: #c3ced8;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: normal;
+}
+
+.evidence__signals > li > small {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.evidence__meta {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 10px 0 0;
+  gap: 6px 18px;
+}
+
+.evidence__meta div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.evidence__meta dt {
+  color: var(--muted);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.evidence__meta dd {
+  margin: 0;
+  font-family: ui-monospace, "Cascadia Code", "Consolas", monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.evidence__caveat {
+  margin: 10px 0 0;
+  color: var(--amber-bright);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .panel-link {
   display: inline-flex;
   align-items: center;

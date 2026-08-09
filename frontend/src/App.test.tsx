@@ -360,4 +360,74 @@ describe('Tshell dashboard', () => {
     expect(await screen.findByText('검사 완료 · 3개 파일 · 탐지 1건')).toBeInTheDocument()
     expect(screen.queryByText('Scan /tmp: 3 files, 1 detections')).not.toBeInTheDocument()
   })
+
+  it('explains a detection using the evidence the agent actually reported', async () => {
+    installHealthyFetch({
+      events: [
+        {
+          id: 'event-detect',
+          message: 'high detection in /tmp/invoice.docx',
+          occurred_at: '2026-08-03T10:12:07Z',
+          severity: 'high',
+          category: 'detection',
+          details: {
+            type: 'detection',
+            source: 'on_demand',
+            result: {
+              path: '/tmp/invoice.docx',
+              verdict: 'suspicious',
+              sha256: 'a'.repeat(64),
+              size_bytes: 2048,
+              content_entropy: 7.81,
+              content_inspection_truncated: true,
+              signals: [
+                {
+                  code: 'archive_contains_executable_entry',
+                  title: 'Executable entry inside a document container',
+                  explanation: "The container holds the executable entry 'payload/setup.exe'.",
+                  severity: 'medium',
+                  confidence: 0.8,
+                },
+              ],
+            },
+          },
+        },
+      ],
+    })
+    const user = userEvent.setup()
+    render(<App />)
+
+    // Collapsed by default, then every field comes from the API payload.
+    const disclosure = await screen.findByText('탐지 근거 1건')
+    await user.click(disclosure)
+
+    expect(
+      screen.getByText('Executable entry inside a document container'),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/payload\/setup\.exe/)).toBeInTheDocument()
+    expect(screen.getByText(/신뢰도 80%/)).toBeInTheDocument()
+    expect(screen.getByText('/tmp/invoice.docx')).toBeInTheDocument()
+    expect(screen.getByText('a'.repeat(64))).toBeInTheDocument()
+    expect(screen.getByText('7.81 bits/byte')).toBeInTheDocument()
+    // A partial inspection must say so rather than implying a clean result.
+    expect(screen.getByText(/앞부분만 분석했습니다/)).toBeInTheDocument()
+  })
+
+  it('shows no evidence disclosure for events that carry none', async () => {
+    installHealthyFetch({
+      events: [
+        {
+          id: 'event-watch',
+          occurred_at: '2026-08-03T10:12:07Z',
+          severity: 'info',
+          category: 'watcher',
+          details: { type: 'watcher_started', paths: ['/tmp'] },
+        },
+      ],
+    })
+    render(<App />)
+
+    expect(await screen.findByText('파일 감시 시작')).toBeInTheDocument()
+    expect(screen.queryByText(/탐지 근거/)).not.toBeInTheDocument()
+  })
 })
