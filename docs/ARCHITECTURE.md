@@ -35,11 +35,22 @@ flowchart LR
    after the metadata check cannot redirect the read to another file.
 2. Enforce configured size and deadline limits.
 3. Read the file once where possible while computing SHA-256.
-4. Identify content from magic bytes rather than trusting the extension.
+4. Identify content from magic bytes rather than trusting the extension. An
+   `MZ` stub is only reported as a Portable Executable once its `e_lfanew`
+   offset resolves to a `PE\0\0` signature, so a confirmed executable and a
+   text file that merely begins with those bytes are scored differently.
 5. Match exact hashes and bounded literal/hex rules.
-6. Apply explainable format, script, entropy, and extension-mismatch heuristics.
-7. Combine independent signals using policy thresholds.
-8. Emit the file hash, signal identifiers, rule version, verdict, and action as an audit event.
+6. Read ZIP entry names from the central directory. Names only: nothing is
+   decompressed, so a compression bomb has nothing to expand. This is what
+   makes an executable entry or a VBA macro project inside a document-named
+   container visible at all.
+7. Apply explainable format, script, entropy, and extension-mismatch
+   heuristics. Shannon entropy is measured over a bounded prefix and reported
+   on every result as evidence, but only raises a signal when the extension
+   promises text; compressed and media formats reach maximum entropy while
+   being entirely benign.
+8. Combine independent signals using policy thresholds.
+9. Emit the file hash, signal identifiers, rule version, verdict, and action as an audit event.
 
 Confirmed high-confidence detections may be quarantined. Medium-confidence findings remain visible for operator review. A lone generic heuristic must not cause destructive action.
 

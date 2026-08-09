@@ -208,6 +208,10 @@ pub struct ScanResult {
     /// heuristic coverage is a prefix only. SHA-256 still covers the whole file.
     #[serde(default)]
     pub content_inspection_truncated: bool,
+    /// Shannon entropy in bits per byte over the inspected prefix. Reported as
+    /// evidence even when it does not by itself raise a signal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_entropy: Option<f32>,
     pub signals: Vec<ScanSignal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_reason: Option<SkipReason>,
@@ -396,6 +400,7 @@ impl FileScanner {
                             size_bytes: 0,
                             inspected_content_bytes: 0,
                             content_inspection_truncated: false,
+                            content_entropy: None,
                             signals: Vec::new(),
                             skip_reason: Some(SkipReason::AccessError),
                             error: Some(error.to_string()),
@@ -542,6 +547,7 @@ impl FileScanner {
                     size_bytes: opened_metadata.len(),
                     inspected_content_bytes: content.len(),
                     content_inspection_truncated: true,
+                    content_entropy: None,
                     signals: Vec::new(),
                     skip_reason: Some(SkipReason::FileDeadline),
                     error: Some("per-file scan deadline exceeded".to_owned()),
@@ -580,6 +586,8 @@ impl FileScanner {
 
         inspect_file_name(path, &mut signals);
         inspect_magic_and_extension(path, &content, &mut signals);
+        inspect_zip_container(path, &content, &mut signals);
+        let content_entropy = inspect_entropy(path, &content, &mut signals);
         inspect_static_heuristics(&content, Some(deadline), &mut signals);
         if is_cancelled(cancellation) {
             return cancelled_result(path, bytes_read, content.len(), started);
@@ -616,6 +624,7 @@ impl FileScanner {
                 size_bytes: bytes_read,
                 inspected_content_bytes: content.len(),
                 content_inspection_truncated: true,
+                content_entropy: None,
                 signals: Vec::new(),
                 skip_reason: Some(SkipReason::FileDeadline),
                 error: Some("per-file deadline exceeded during rule evaluation".to_owned()),
@@ -668,6 +677,7 @@ impl FileScanner {
             size_bytes: bytes_read,
             inspected_content_bytes: content.len(),
             content_inspection_truncated: content_truncated,
+            content_entropy,
             signals,
             skip_reason: None,
             error: None,
@@ -693,6 +703,10 @@ fn is_eicar_test_file(content: &[u8], total_bytes: u64) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileKind {
     Pe,
+    /// An `MZ` stub whose PE signature is absent or unreachable. Either a real
+    /// 16-bit DOS binary or, far more often, a file that coincidentally begins
+    /// with those two bytes.
+    DosExecutable,
     Elf,
     MachO,
     Pdf,
@@ -703,9 +717,34 @@ enum FileKind {
     Unknown,
 }
 
+/// A DOS `MZ` stub only denotes a Portable Executable when the `e_lfanew`
+/// offset at 0x3c points at a `PE\0\0` signature. Checking it separates a real
+/// executable from a text file that merely happens to start with "MZ", which
+/// matters in both directions: it raises confidence on a confirmed executable
+/// hiding under a document name, and avoids asserting "PE" about a text file.
+fn has_pe_signature(content: &[u8]) -> bool {
+    let Some(offset_bytes) = content.get(0x3c..0x40) else {
+        return false;
+    };
+    let offset = u32::from_le_bytes([
+        offset_bytes[0],
+        offset_bytes[1],
+        offset_bytes[2],
+        offset_bytes[3],
+    ]) as usize;
+    offset
+        .checked_add(4)
+        .and_then(|end| content.get(offset..end))
+        .is_some_and(|signature| signature == b"PE\0\0")
+}
+
 fn detect_kind(content: &[u8]) -> FileKind {
     if content.starts_with(b"MZ") {
-        FileKind::Pe
+        if has_pe_signature(content) {
+            FileKind::Pe
+        } else {
+            FileKind::DosExecutable
+        }
     } else if content.starts_with(b"\x7fELF") {
         FileKind::Elf
     } else if content.len() >= 4
@@ -939,7 +978,7 @@ fn inspect_magic_and_extension(path: &Path, content: &[u8], signals: &mut Vec<Sc
         "txt" | "jpg" | "jpeg" | "png" | "gif" | "pdf" | "doc" | "docx" | "rtf" | "csv"
     );
     let mismatch = match kind {
-        FileKind::Pe => !is_portable_executable_extension(&extension),
+        FileKind::Pe | FileKind::DosExecutable => !is_portable_executable_extension(&extension),
         FileKind::Pdf => !extension.is_empty() && extension != "pdf",
         FileKind::Zip | FileKind::Archive => is_inert_extension(&extension) || extension == "pdf",
         FileKind::Ole => is_inert_extension(&extension) || extension == "pdf",
@@ -947,6 +986,13 @@ fn inspect_magic_and_extension(path: &Path, content: &[u8], signals: &mut Vec<Sc
         FileKind::Unknown => matches!(extension.as_str(), "exe" | "dll" | "sys"),
     };
     if mismatch {
+        // A verified executable header is much stronger evidence of a disguise
+        // than a two-byte prefix a text file can reproduce by accident.
+        let confidence = match kind {
+            FileKind::Pe | FileKind::Elf | FileKind::MachO | FileKind::Ole => 0.9,
+            FileKind::DosExecutable => 0.68,
+            _ => 0.76,
+        };
         signals.push(signal(
             "magic_extension_mismatch",
             "File type and extension disagree",
@@ -955,7 +1001,217 @@ fn inspect_magic_and_extension(path: &Path, content: &[u8], signals: &mut Vec<Sc
                 if extension.is_empty() { "<none>" } else { &extension }
             ),
             Severity::Medium,
-            0.76,
+            confidence,
+        ));
+    }
+}
+
+/// Entropy is measured over a bounded prefix so the cost stays proportional to
+/// a constant, not to the inspection window.
+const ENTROPY_SAMPLE_BYTES: usize = 256 * 1024;
+/// Below this size a byte histogram is statistically meaningless.
+const MIN_ENTROPY_SAMPLE_BYTES: usize = 1024;
+/// Natural-language text sits near 4.5 bits/byte and Base64 cannot exceed 6.0.
+/// Only genuinely packed, encrypted, or compressed bytes reach this.
+const HIGH_ENTROPY_THRESHOLD: f32 = 7.5;
+
+/// Shannon entropy in bits per byte, 0.0 to 8.0.
+fn shannon_entropy(data: &[u8]) -> f32 {
+    let sample = &data[..data.len().min(ENTROPY_SAMPLE_BYTES)];
+    if sample.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0u32; 256];
+    for byte in sample {
+        counts[*byte as usize] += 1;
+    }
+    let total = sample.len() as f32;
+    -counts
+        .iter()
+        .filter(|count| **count > 0)
+        .map(|count| {
+            let probability = *count as f32 / total;
+            probability * probability.log2()
+        })
+        .sum::<f32>()
+}
+
+/// Extensions that promise human-readable or structured text. Compressed and
+/// media formats are deliberately excluded: they reach maximum entropy while
+/// being completely benign, and flagging them would be pure false positive.
+fn is_text_claiming_extension(extension: &str) -> bool {
+    matches!(
+        extension,
+        "txt" | "log" | "md" | "csv" | "json" | "xml" | "ini" | "cfg" | "yaml" | "yml" | "rtf"
+    )
+}
+
+/// Measure entropy and, only for a name that promises text, report packed
+/// content. Returns the measurement so a caller can surface it as evidence
+/// even when no signal fires.
+fn inspect_entropy(path: &Path, content: &[u8], signals: &mut Vec<ScanSignal>) -> Option<f32> {
+    if content.len() < MIN_ENTROPY_SAMPLE_BYTES {
+        return None;
+    }
+    let entropy = shannon_entropy(content);
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if entropy >= HIGH_ENTROPY_THRESHOLD && is_text_claiming_extension(&extension) {
+        signals.push(signal(
+            "high_entropy_under_text_extension",
+            "Packed or encrypted bytes under a text extension",
+            &format!(
+                "The content measures {entropy:.2} bits per byte, which indicates compressed, encrypted, or packed data rather than the text '.{extension}' implies."
+            ),
+            Severity::Medium,
+            0.82,
+        ));
+    }
+    Some(entropy)
+}
+
+const MAX_ZIP_ENTRIES_INSPECTED: usize = 2_048;
+/// A ZIP comment may be up to 64 KiB, and the end-of-central-directory record
+/// itself is 22 bytes.
+const MAX_EOCD_SEARCH_BYTES: usize = 64 * 1024 + 22;
+const EOCD_SIGNATURE: &[u8] = b"PK\x05\x06";
+const CENTRAL_HEADER_SIGNATURE: &[u8] = b"PK\x01\x02";
+const CENTRAL_HEADER_BYTES: usize = 46;
+
+fn find_end_of_central_directory(content: &[u8]) -> Option<usize> {
+    let window = content.len().min(MAX_EOCD_SEARCH_BYTES);
+    let start = content.len() - window;
+    content[start..]
+        .windows(EOCD_SIGNATURE.len())
+        .rposition(|candidate| candidate == EOCD_SIGNATURE)
+        .map(|offset| start + offset)
+}
+
+/// Read entry names from a ZIP central directory.
+///
+/// Names only: nothing is decompressed and no entry data is read, so a
+/// compression bomb has nothing to expand here. Every offset is bounds-checked
+/// and the entry count is capped.
+fn zip_entry_names(content: &[u8]) -> Vec<String> {
+    let mut names = Vec::new();
+    let Some(eocd) = find_end_of_central_directory(content) else {
+        return names;
+    };
+    let Some(count_bytes) = content.get(eocd + 10..eocd + 12) else {
+        return names;
+    };
+    let Some(offset_bytes) = content.get(eocd + 16..eocd + 20) else {
+        return names;
+    };
+    let declared = u16::from_le_bytes([count_bytes[0], count_bytes[1]]) as usize;
+    let mut cursor = u32::from_le_bytes([
+        offset_bytes[0],
+        offset_bytes[1],
+        offset_bytes[2],
+        offset_bytes[3],
+    ]) as usize;
+
+    for _ in 0..declared.min(MAX_ZIP_ENTRIES_INSPECTED) {
+        let Some(end) = cursor.checked_add(CENTRAL_HEADER_BYTES) else {
+            break;
+        };
+        let Some(header) = content.get(cursor..end) else {
+            break;
+        };
+        if &header[..4] != CENTRAL_HEADER_SIGNATURE {
+            break;
+        }
+        let name_len = u16::from_le_bytes([header[28], header[29]]) as usize;
+        let extra_len = u16::from_le_bytes([header[30], header[31]]) as usize;
+        let comment_len = u16::from_le_bytes([header[32], header[33]]) as usize;
+        let Some(name_end) = end.checked_add(name_len) else {
+            break;
+        };
+        let Some(name_bytes) = content.get(end..name_end) else {
+            break;
+        };
+        if let Ok(name) = std::str::from_utf8(name_bytes) {
+            names.push(name.to_owned());
+        }
+        let Some(next) = name_end
+            .checked_add(extra_len)
+            .and_then(|value| value.checked_add(comment_len))
+        else {
+            break;
+        };
+        cursor = next;
+    }
+    names
+}
+
+fn entry_extension(name: &str) -> String {
+    name.rsplit('/')
+        .next()
+        .unwrap_or(name)
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// Look inside a ZIP container by name only.
+///
+/// A payload inside an archive is otherwise completely invisible to a scanner
+/// that stops at magic bytes. This deliberately does not fire for a plain
+/// `.zip`, because shipping an installer inside one is ordinary.
+fn inspect_zip_container(path: &Path, content: &[u8], signals: &mut Vec<ScanSignal>) {
+    if detect_kind(content) != FileKind::Zip {
+        return;
+    }
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let macro_free_ooxml = matches!(extension.as_str(), "docx" | "xlsx" | "pptx");
+    let reads_as_document =
+        macro_free_ooxml || is_inert_extension(&extension) || extension == "pdf";
+    if !reads_as_document {
+        return;
+    }
+
+    let names = zip_entry_names(content);
+    if names.is_empty() {
+        return;
+    }
+
+    // A VBA project belongs in .docm/.xlsm/.pptm. Under a macro-free extension
+    // it is a deliberate mismatch, not a packaging quirk.
+    if macro_free_ooxml
+        && names
+            .iter()
+            .any(|name| name.to_ascii_lowercase().ends_with("vbaproject.bin"))
+    {
+        signals.push(signal(
+            "ooxml_macro_in_macro_free_extension",
+            "Macro project inside a macro-free Office extension",
+            &format!(
+                "The container holds a VBA macro project even though '.{extension}' is the macro-free Office format. Word and Excel use '.docm' or '.xlsm' when macros are present."
+            ),
+            Severity::High,
+            0.88,
+        ));
+    }
+
+    if let Some(entry) = names
+        .iter()
+        .find(|name| is_clickable_executable_extension(&entry_extension(name)))
+    {
+        signals.push(signal(
+            "archive_contains_executable_entry",
+            "Executable entry inside a document container",
+            &format!(
+                "The container is named '.{extension}' but holds the executable entry '{entry}'. Entry names were read from the archive index; nothing was decompressed."
+            ),
+            Severity::Medium,
+            0.8,
         ));
     }
 }
@@ -1177,6 +1433,7 @@ fn skipped_result(path: &Path, size: u64, reason: SkipReason) -> ScanResult {
         size_bytes: size,
         inspected_content_bytes: 0,
         content_inspection_truncated: false,
+        content_entropy: None,
         signals: Vec::new(),
         skip_reason: Some(reason),
         error: None,
@@ -1194,6 +1451,7 @@ fn cancelled_result(path: &Path, size: u64, inspected: usize, started: Instant) 
         size_bytes: size,
         inspected_content_bytes: inspected,
         content_inspection_truncated: size > inspected as u64,
+        content_entropy: None,
         signals: Vec::new(),
         skip_reason: Some(SkipReason::Cancelled),
         error: Some("scan cancelled".to_owned()),
@@ -1219,6 +1477,7 @@ fn error_result_with_start(path: &Path, error: io::Error, started: Instant) -> S
         size_bytes: 0,
         inspected_content_bytes: 0,
         content_inspection_truncated: false,
+        content_entropy: None,
         signals: Vec::new(),
         skip_reason: Some(SkipReason::AccessError),
         error: Some(error.to_string()),
@@ -1417,6 +1676,208 @@ mod tests {
                 .iter()
                 .any(|signal| signal.code == "magic_extension_mismatch")
         );
+    }
+
+    /// Build a minimal but structurally valid ZIP holding the given entry
+    /// names with empty contents, so archive inspection can be tested without
+    /// shipping a binary fixture.
+    fn zip_with_entries(entries: &[&str]) -> Vec<u8> {
+        let mut output = Vec::new();
+        let mut directory = Vec::new();
+        let mut offsets = Vec::new();
+        for name in entries {
+            offsets.push(output.len() as u32);
+            output.extend_from_slice(b"PK\x03\x04");
+            output.extend_from_slice(&[0u8; 22]);
+            output.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            output.extend_from_slice(&0u16.to_le_bytes());
+            output.extend_from_slice(name.as_bytes());
+        }
+        for (name, offset) in entries.iter().zip(&offsets) {
+            directory.extend_from_slice(b"PK\x01\x02");
+            directory.extend_from_slice(&[0u8; 24]);
+            directory.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            directory.extend_from_slice(&0u16.to_le_bytes()); // extra
+            directory.extend_from_slice(&0u16.to_le_bytes()); // comment
+            directory.extend_from_slice(&[0u8; 8]);
+            directory.extend_from_slice(&offset.to_le_bytes());
+            directory.extend_from_slice(name.as_bytes());
+        }
+        let directory_offset = output.len() as u32;
+        output.extend_from_slice(&directory);
+        output.extend_from_slice(EOCD_SIGNATURE);
+        output.extend_from_slice(&[0u8; 4]);
+        output.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        output.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        output.extend_from_slice(&(directory.len() as u32).to_le_bytes());
+        output.extend_from_slice(&directory_offset.to_le_bytes());
+        output.extend_from_slice(&0u16.to_le_bytes());
+        output
+    }
+
+    #[test]
+    fn separates_a_real_pe_from_a_file_that_merely_starts_with_mz() {
+        let mut pe = vec![0u8; 0x40];
+        pe[0] = b'M';
+        pe[1] = b'Z';
+        pe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        pe.extend_from_slice(b"PE\0\0");
+        assert!(has_pe_signature(&pe));
+        assert_eq!(detect_kind(&pe), FileKind::Pe);
+
+        // "MZ" as ordinary text must not be asserted to be a PE.
+        assert!(!has_pe_signature(b"MZ is a set of initials, not a header."));
+        assert_eq!(
+            detect_kind(b"MZ is a set of initials, not a header."),
+            FileKind::DosExecutable
+        );
+        // A truncated stub must not index out of bounds.
+        assert!(!has_pe_signature(b"MZ"));
+
+        // A confirmed executable under a picture name is stronger evidence than
+        // a bare stub, and both are still reported.
+        let temp = tempdir().unwrap();
+        let confirmed = temp.path().join("holiday.jpg");
+        fs::write(&confirmed, &pe).unwrap();
+        let strong = scanner().scan_file(&confirmed);
+        let strong_confidence = strong
+            .signals
+            .iter()
+            .find(|signal| signal.code == "magic_extension_mismatch")
+            .map(|signal| signal.confidence)
+            .expect("a confirmed PE under .jpg must be reported");
+
+        let stub = temp.path().join("notes.jpg");
+        fs::write(&stub, b"MZ but not actually an executable").unwrap();
+        let weak = scanner().scan_file(&stub);
+        let weak_confidence = weak
+            .signals
+            .iter()
+            .find(|signal| signal.code == "magic_extension_mismatch")
+            .map(|signal| signal.confidence)
+            .expect("a bare stub under .jpg is still worth reporting");
+        assert!(
+            strong_confidence > weak_confidence,
+            "verified PE {strong_confidence} should outrank stub {weak_confidence}"
+        );
+    }
+
+    #[test]
+    fn reports_entropy_and_flags_packed_bytes_only_under_a_text_extension() {
+        let temp = tempdir().unwrap();
+        // A deterministic high-entropy body: a full byte permutation repeated.
+        let packed: Vec<u8> = (0..=255u8).cycle().take(64 * 1024).collect();
+
+        let disguised = temp.path().join("readme.txt");
+        fs::write(&disguised, &packed).unwrap();
+        let result = scanner().scan_file(&disguised);
+        assert!(result.content_entropy.unwrap() > 7.9);
+        assert!(
+            result
+                .signals
+                .iter()
+                .any(|signal| signal.code == "high_entropy_under_text_extension")
+        );
+
+        // The identical bytes under a compressed extension are unremarkable,
+        // so the signal must not fire and turn every archive into a detection.
+        let archive = temp.path().join("photos.zip");
+        fs::write(&archive, &packed).unwrap();
+        assert!(
+            !scanner()
+                .scan_file(&archive)
+                .signals
+                .iter()
+                .any(|signal| signal.code == "high_entropy_under_text_extension")
+        );
+
+        // Ordinary prose must stay well clear of the threshold.
+        let prose = temp.path().join("notes.txt");
+        fs::write(
+            &prose,
+            "the quick brown fox jumps over the lazy dog. ".repeat(64),
+        )
+        .unwrap();
+        let result = scanner().scan_file(&prose);
+        assert!(result.content_entropy.unwrap() < 5.0);
+        assert!(result.signals.is_empty());
+    }
+
+    #[test]
+    fn reads_archive_entry_names_without_decompressing_anything() {
+        let temp = tempdir().unwrap();
+
+        let macro_doc = temp.path().join("quarterly.docx");
+        fs::write(
+            &macro_doc,
+            zip_with_entries(&["word/document.xml", "word/vbaProject.bin"]),
+        )
+        .unwrap();
+        assert!(
+            scanner()
+                .scan_file(&macro_doc)
+                .signals
+                .iter()
+                .any(|signal| signal.code == "ooxml_macro_in_macro_free_extension")
+        );
+
+        let payload_doc = temp.path().join("invoice.docx");
+        fs::write(
+            &payload_doc,
+            zip_with_entries(&["word/document.xml", "payload/setup.exe"]),
+        )
+        .unwrap();
+        assert!(
+            scanner()
+                .scan_file(&payload_doc)
+                .signals
+                .iter()
+                .any(|signal| signal.code == "archive_contains_executable_entry")
+        );
+
+        // A normal Office document must stay clean.
+        let clean = temp.path().join("report.docx");
+        fs::write(
+            &clean,
+            zip_with_entries(&["[Content_Types].xml", "word/document.xml"]),
+        )
+        .unwrap();
+        assert!(scanner().scan_file(&clean).signals.is_empty());
+
+        // Shipping an installer inside a plain .zip is ordinary distribution
+        // and must not be flagged.
+        let distribution = temp.path().join("release.zip");
+        fs::write(&distribution, zip_with_entries(&["setup.exe"])).unwrap();
+        assert!(
+            !scanner()
+                .scan_file(&distribution)
+                .signals
+                .iter()
+                .any(|signal| signal.code == "archive_contains_executable_entry")
+        );
+    }
+
+    #[test]
+    fn archive_index_parsing_survives_hostile_offsets() {
+        // Truncated, lying, and self-referential headers must all terminate
+        // without panicking, because this parses attacker-controlled bytes.
+        assert!(zip_entry_names(b"PK\x03\x04 short").is_empty());
+
+        let mut lying = zip_with_entries(&["a.txt"]);
+        let length = lying.len();
+        // Point the central directory past the end of the buffer.
+        lying[length - 6..length - 2].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(zip_entry_names(&lying).is_empty());
+
+        let mut huge_name = zip_with_entries(&["a.txt"]);
+        let directory_start = huge_name
+            .windows(4)
+            .position(|window| window == CENTRAL_HEADER_SIGNATURE)
+            .unwrap();
+        // Declare a name far longer than the remaining bytes.
+        huge_name[directory_start + 28..directory_start + 30]
+            .copy_from_slice(&u16::MAX.to_le_bytes());
+        assert!(zip_entry_names(&huge_name).is_empty());
     }
 
     #[test]
