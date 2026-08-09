@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Tshell Endpoint Security
+GenericName=Endpoint Security Dashboard
+Comment=Static malware scanning, periodic file observation, and reversible quarantine
+Comment[ko]=정적 악성코드 검사, 주기적 파일 관찰, 가역적 격리
+Exec=tshell-desktop
+Icon=com.tshell.EndpointSecurity
+Terminal=false
+Categories=System;Security;Monitor;
+Keywords=security;antivirus;malware;scan;quarantine;
+StartupNotify=true
+StartupWMClass=tshell-agent
+X-Flatpak=com.tshell.EndpointSecurity

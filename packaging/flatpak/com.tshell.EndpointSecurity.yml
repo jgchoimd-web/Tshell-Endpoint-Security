@@ -1,0 +1,68 @@
+# Flatpak manifest for the Tshell Endpoint Security dashboard.
+#
+# Scope, stated up front: this is the *user-session desktop application*. A
+# Flatpak sandbox cannot be a system-wide endpoint sensor, and pretending
+# otherwise would be dishonest. It sees what the sandbox is granted and nothing
+# else. Whole-machine coverage needs the RPM plus its systemd service, which
+# runs outside any sandbox.
+app-id: com.tshell.EndpointSecurity
+runtime: org.gnome.Platform
+runtime-version: '49'
+sdk: org.gnome.Sdk
+command: tshell-desktop
+
+finish-args:
+  # Display and rendering for the native window.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+
+  # Deliberately NO --share=network.
+  #
+  # Without it the sandbox gets its own network namespace containing only
+  # loopback. The agent's API and the webview that talks to it both live inside
+  # that namespace, so the dashboard works while the application genuinely
+  # cannot reach the internet. For a program that parses attacker-controlled
+  # files this is a meaningful containment boundary, not a formality.
+
+  # Files the user asked to be scannable. Quarantine has to move files, so this
+  # is read-write, and it is scoped to the user's own data rather than the host.
+  - --filesystem=home
+
+modules:
+  - name: tshell
+    buildsystem: simple
+    build-commands:
+      - install -D -m 0755 tshell-agent /app/bin/tshell-agent
+      - install -D -m 0755 tshell-flatpak-launcher.sh /app/bin/tshell-desktop
+      - install -D -m 0644 rules.json /app/share/tshell/rules.json
+      - install -d -m 0755 /app/share/tshell/ui
+      - cp -r ui/. /app/share/tshell/ui/
+      - find /app/share/tshell/ui -type d -exec chmod 0755 {} +
+      - find /app/share/tshell/ui -type f -exec chmod 0644 {} +
+      - install -D -m 0644 com.tshell.EndpointSecurity.desktop
+        /app/share/applications/com.tshell.EndpointSecurity.desktop
+      - install -D -m 0644 tshell-mark.png
+        /app/share/icons/hicolor/256x256/apps/com.tshell.EndpointSecurity.png
+      - install -D -m 0644 com.tshell.EndpointSecurity.metainfo.xml
+        /app/share/metainfo/com.tshell.EndpointSecurity.metainfo.xml
+      - install -D -m 0644 LICENSE /app/share/licenses/tshell/LICENSE
+    sources:
+      - type: file
+        path: stage/tshell-agent
+      - type: file
+        path: tshell-flatpak-launcher.sh
+      - type: file
+        path: stage/rules.json
+      - type: file
+        path: stage/tshell-mark.png
+      - type: file
+        path: stage/LICENSE
+      - type: file
+        path: com.tshell.EndpointSecurity.desktop
+      - type: file
+        path: com.tshell.EndpointSecurity.metainfo.xml
+      - type: dir
+        path: stage/ui
+        dest: ui

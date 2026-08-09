@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.tshell.EndpointSecurity</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+
+  <name>Tshell Endpoint Security</name>
+  <summary>Explainable file scanning and reversible quarantine</summary>
+  <summary xml:lang="ko">근거를 설명하는 파일 검사와 가역적 격리</summary>
+
+  <description>
+    <p>
+      Tshell scans files with bounded static analysis, observes configured
+      directories on a periodic schedule, and moves confirmed detections into a
+      reversible, content-addressed quarantine. Every verdict is reported with
+      the signals that produced it, so a detection can be judged rather than
+      taken on trust.
+    </p>
+    <p>
+      Scope and limits, stated plainly: this is a user-space application, not a
+      kernel pre-execution blocker. Detection happens after a file is observed,
+      so it reports an audit-only or degraded state rather than claiming
+      complete protection, and it does not replace a full anti-malware product.
+    </p>
+    <p>
+      As a Flatpak it is sandboxed and can only inspect what it has been granted
+      access to, by default the user's home directory. It also runs without
+      network access: the sandbox keeps only loopback, which is all the local
+      dashboard needs. Whole-machine coverage requires the system service
+      package instead.
+    </p>
+    <p xml:lang="ko">
+      Tshell은 한도가 적용된 정적 분석으로 파일을 검사하고, 지정한 디렉터리를
+      주기적으로 관찰하며, 확정된 탐지 항목을 되돌릴 수 있는 콘텐츠 주소 격리
+      저장소로 옮깁니다. 모든 판정은 근거가 된 신호와 함께 보고됩니다.
+    </p>
+    <p xml:lang="ko">
+      범위와 한계를 분명히 밝힙니다. 커널 실행 전 차단기가 아니라 사용자 공간
+      애플리케이션이며, 파일이 관찰된 뒤에 탐지가 이루어집니다. 완전한 보호를
+      주장하지 않으며 종합 백신 제품을 대체하지 않습니다. Flatpak 샌드박스에서는
+      권한이 부여된 범위만 검사할 수 있고 네트워크 없이 동작합니다.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">com.tshell.EndpointSecurity.desktop</launchable>
+  <url type="homepage">https://github.com/jgchoimd-web/Tshell-Endpoint-Security</url>
+  <url type="bugtracker">https://github.com/jgchoimd-web/Tshell-Endpoint-Security/issues</url>
+
+  <provides>
+    <binary>tshell-desktop</binary>
+  </provides>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.1.0" date="2026-08-09">
+      <description>
+        <p>
+          First package: bounded static scanning, periodic observation with
+          reconciliation, reversible quarantine, and a native-window dashboard.
+        </p>
+      </description>
+    </release>
+  </releases>
+</component>
