@@ -45,6 +45,13 @@ UninstallDisplayIcon={app}\tshell-agent.exe
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 
+[Tasks]
+; Off by default: an endpoint tool should not plant a desktop icon uninvited.
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; \
+  GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "quicklaunchicon"; Description: "{cm:CreateQuickLaunchIcon}"; \
+  GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
 [Files]
 Source: "{#SourceBinary}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceUi}\*"; DestDir: "{app}\ui"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -67,6 +74,13 @@ Name: "{group}\Tshell Endpoint Security"; Filename: "{app}\tshell-agent.exe"; \
   Parameters: "--config ""{commonappdata}\Tshell\config\tshell.toml"" serve --window"; \
   WorkingDir: "{app}"
 Name: "{group}\Uninstall Tshell Endpoint Security"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\Tshell Endpoint Security"; Filename: "{app}\tshell-agent.exe"; \
+  Parameters: "--config ""{commonappdata}\Tshell\config\tshell.toml"" serve --window"; \
+  WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userappdata}\Microsoft\Internet Explorer\Quick Launch\Tshell Endpoint Security"; \
+  Filename: "{app}\tshell-agent.exe"; \
+  Parameters: "--config ""{commonappdata}\Tshell\config\tshell.toml"" serve --window"; \
+  WorkingDir: "{app}"; Tasks: quicklaunchicon
 
 [Run]
 Filename: "{app}\tshell-agent.exe"; \

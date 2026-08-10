@@ -62,6 +62,34 @@ cargo run -p tshell-agent -- --config config/tshell.toml scan C:\path\to\folder 
 cargo run -p tshell-agent -- --config config/tshell.toml quarantine list
 ```
 
+### 긴급 잠금과 초기화
+
+사고 대응용 오프 스위치입니다. 로컬 API를 닫고 관찰을 중단하며, 운영자가
+명시적으로 해제할 때까지 **재시작을 거부**합니다. 표식은 파일로 남으므로
+서비스 관리자가 프로세스를 되살려도 잠금이 풀리지 않습니다.
+
+```powershell
+cargo run -p tshell-agent -- --config config/tshell.toml emergency shutdown --reason "사고 조사" --by "operator"
+cargo run -p tshell-agent -- --config config/tshell.toml emergency status
+cargo run -p tshell-agent -- --config config/tshell.toml emergency clear --confirm
+```
+
+> **이것은 에어갭이 아닙니다.** 에이전트는 처음부터 루프백에만 바인딩하므로
+> 끊을 네트워크 표면이 애초에 없었고, 사용자 공간 프로세스는 호스트를
+> 물리적으로 격리할 수 없습니다. 이 명령이 보장하는 것은 "에이전트 자신의
+> 로컬 API가 닫히고 재시작 후에도 닫힌 채로 유지된다"까지입니다.
+
+초기화는 격리된 파일을 **보존**합니다. 영구 삭제는 별도의 명시적 플래그가
+필요하며 되돌릴 수 없습니다.
+
+```powershell
+cargo run -p tshell-agent -- --config config/tshell.toml emergency reset --confirm
+cargo run -p tshell-agent -- --config config/tshell.toml emergency reset --confirm --purge-quarantine
+```
+
+손상되어 읽을 수 없는 잠금 표식은 **잠금 상태로 간주**합니다. 파일이 깨졌다는
+이유로 보호를 재개하는 것은 정확히 반대 방향의 실패이기 때문입니다.
+
 Linux와 macOS에서는 Windows 경로 대신 해당 플랫폼의 절대 경로를 사용합니다. `--quarantine`은 EICAR 정확 일치 또는 임계치를 넘는 명시적인 고신뢰도 규칙처럼 악성으로 확정된 항목만 자동 격리합니다.
 
 ## 플랫폼 배포

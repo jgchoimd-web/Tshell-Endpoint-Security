@@ -1,7 +1,9 @@
 pub mod api;
+pub mod banner;
 pub mod config;
 #[cfg(feature = "desktop")]
 pub mod desktop;
+pub mod emergency;
 pub mod events;
 pub mod watcher;
 

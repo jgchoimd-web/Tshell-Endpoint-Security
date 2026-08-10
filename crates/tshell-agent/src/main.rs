@@ -11,7 +11,9 @@ use tracing_subscriber::EnvFilter;
 use tshell_agent::{
     AgentState,
     api::{self, build_app},
+    banner,
     config::AgentConfig,
+    emergency::{EmergencyControl, ResetScope, reset},
     events::AgentEventKind,
     watcher::run_watcher,
 };
@@ -65,6 +67,50 @@ enum Command {
         #[command(subcommand)]
         command: QuarantineCommand,
     },
+    /// Emergency lockdown and reset controls.
+    Emergency {
+        #[command(subcommand)]
+        command: EmergencyCommand,
+    },
+    /// Print the ASCII banner and the scope statement.
+    Banner,
+}
+
+#[derive(Debug, Subcommand)]
+enum EmergencyCommand {
+    /// Close the local API, stop observation, and refuse to start again.
+    ///
+    /// This is an off switch for the agent. It does not disconnect the machine
+    /// from any network: the agent only ever bound loopback, and no user-space
+    /// process can air-gap a host.
+    Shutdown {
+        /// Why lockdown was engaged. Recorded so it survives a restart.
+        #[arg(long)]
+        reason: String,
+        /// Who or what engaged it, for the audit trail.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Show whether lockdown is engaged, and why.
+    Status,
+    /// Lift lockdown so the agent may run again.
+    Clear {
+        /// Required, because clearing this resumes a state an operator stopped.
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Return the agent to a clean runtime state.
+    ///
+    /// Quarantined files are preserved unless `--purge-quarantine` is given.
+    Reset {
+        /// Required acknowledgement.
+        #[arg(long)]
+        confirm: bool,
+        /// Also permanently destroy every quarantined object and its metadata.
+        /// Restoring those files afterwards becomes impossible.
+        #[arg(long)]
+        purge_quarantine: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -117,6 +163,88 @@ async fn main() -> Result<()> {
         }
         Command::Watch { paths } => watch(config, paths).await,
         Command::Quarantine { command } => quarantine(config, command).await,
+        Command::Emergency { command } => emergency(config, command).await,
+        Command::Banner => {
+            print!("{}", banner::startup_banner(env!("CARGO_PKG_VERSION")));
+            Ok(())
+        }
+    }
+}
+
+fn emergency_control(config: &AgentConfig) -> EmergencyControl {
+    // The quarantine root is already created with private permissions, so the
+    // marker inherits that protection instead of inventing a new location.
+    EmergencyControl::new(&config.paths.quarantine_dir)
+}
+
+async fn emergency(config: AgentConfig, command: EmergencyCommand) -> Result<()> {
+    let control = emergency_control(&config);
+    match command {
+        EmergencyCommand::Shutdown { reason, by } => {
+            let state = control.engage(&reason, by)?;
+            tracing::warn!(reason = %state.reason, "emergency lockdown engaged");
+            println!("{}", serde_json::to_string_pretty(&state)?);
+            println!();
+            println!(
+                "Lockdown engaged. The local API is closed and `serve` will refuse to\n\
+                 start until `emergency clear --confirm` is run.\n\
+                 This does NOT disconnect this machine from any network."
+            );
+            Ok(())
+        }
+        EmergencyCommand::Status => {
+            match control.state()? {
+                Some(state) => {
+                    println!("{}", serde_json::to_string_pretty(&state)?);
+                    println!("\nlockdown: ENGAGED");
+                }
+                None => println!("lockdown: not engaged"),
+            }
+            Ok(())
+        }
+        EmergencyCommand::Clear { confirm } => {
+            if !confirm {
+                bail!(
+                    "clearing lockdown resumes an agent an operator deliberately stopped; pass --confirm"
+                );
+            }
+            let state = control.clear()?;
+            tracing::warn!(reason = %state.reason, "emergency lockdown cleared");
+            println!(
+                "Lockdown cleared. It had been engaged since {}.",
+                state.engaged_at
+            );
+            Ok(())
+        }
+        EmergencyCommand::Reset {
+            confirm,
+            purge_quarantine,
+        } => {
+            if !confirm {
+                bail!("reset changes agent state; pass --confirm");
+            }
+            // Make the irreversible branch loud and explicit before it runs.
+            if purge_quarantine {
+                tracing::warn!(
+                    "permanently destroying all quarantined objects and metadata on operator request"
+                );
+            }
+            let report = tokio::task::spawn_blocking(move || {
+                reset(
+                    &EmergencyControl::new(&config.paths.quarantine_dir),
+                    &config.paths.quarantine_dir,
+                    ResetScope { purge_quarantine },
+                )
+            })
+            .await??;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if !purge_quarantine {
+                println!(
+                    "\nQuarantined files were preserved. Use --purge-quarantine to destroy them."
+                );
+            }
+            Ok(())
+        }
     }
 }
 
@@ -133,6 +261,19 @@ fn load_config(path: &Path) -> Result<AgentConfig> {
 }
 
 async fn serve(config: AgentConfig, ui_dir: Option<PathBuf>, window: bool) -> Result<()> {
+    // Checked before every other precondition. An operator who hit the
+    // emergency stop must be told that, not handed an unrelated complaint about
+    // configuration that they would then "fix" without realising why the agent
+    // was actually refusing to run.
+    let control = emergency_control(&config);
+    if let Some(lockdown) = control.state()? {
+        bail!(
+            "emergency lockdown is engaged since {} ({}); refusing to open the local API. \
+             Run `emergency clear --confirm` to resume.",
+            lockdown.engaged_at,
+            lockdown.reason
+        );
+    }
     // A native window receives its token by injection, so there is no captured
     // stdout to leak it to and no reason to demand a configured secret.
     if config.server.bearer_token.is_none() && !window && !std::io::stdout().is_terminal() {
@@ -176,11 +317,40 @@ async fn serve(config: AgentConfig, ui_dir: Option<PathBuf>, window: bool) -> Re
             config.server.bind, runtime.bearer_token
         );
     }
-    let result = api::serve(runtime.router, config.server.bind).await;
+    let lockdown_watch = tokio::spawn(watch_for_lockdown(control));
+    let result = tokio::select! {
+        served = api::serve(runtime.router, config.server.bind) => served,
+        reason = lockdown_watch => {
+            let reason = reason.unwrap_or_else(|_| "lockdown watcher stopped".to_owned());
+            tracing::warn!(%reason, "shutting down the local API on emergency lockdown");
+            Ok(())
+        }
+    };
     if let Some(task) = watch_task {
         task.abort();
     }
     result
+}
+
+/// Poll for a lockdown marker appearing while the agent is running.
+///
+/// Polling a file is deliberate: it means lockdown can be engaged by another
+/// process, by a different user session, or from a script, without this process
+/// having to expose a control channel that could itself be abused.
+async fn watch_for_lockdown(control: EmergencyControl) -> String {
+    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+    loop {
+        tokio::time::sleep(POLL_INTERVAL).await;
+        let control = control.clone();
+        let engaged = tokio::task::spawn_blocking(move || control.state())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten();
+        if let Some(state) = engaged {
+            return state.reason;
+        }
+    }
 }
 
 /// Serve the API on background tasks and own the main thread with the window

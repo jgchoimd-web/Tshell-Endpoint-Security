@@ -112,6 +112,47 @@ async fn a_new_coverage_loss_immediately_re_degrades_a_healthy_watcher() {
     assert_eq!(state.protection_level(), "degraded");
 }
 
+/// An emergency stop that a service restart silently undoes is not an
+/// emergency stop, so the refusal has to come from persisted state.
+#[tokio::test]
+async fn engaged_lockdown_blocks_a_fresh_agent_and_is_reversible() {
+    use tshell_agent::emergency::{EmergencyControl, ResetScope, reset};
+
+    let temp = tempdir().unwrap();
+    let quarantine = temp.path().join("quarantine");
+    let mut config = AgentConfig::default();
+    config.paths.quarantine_dir = quarantine.clone();
+    config.paths.rules_file = temp.path().join("missing-rules.json");
+    config.server.ui_dir = None;
+
+    // Building state creates the private store the marker lives in.
+    let _state = AgentState::from_config(&config).unwrap();
+    let control = EmergencyControl::new(&quarantine);
+    assert!(!control.is_engaged());
+
+    control
+        .engage("integration test", Some("test".to_owned()))
+        .unwrap();
+
+    // A brand-new handle stands in for the next process start.
+    assert!(EmergencyControl::new(&quarantine).is_engaged());
+
+    // Quarantined data must survive a reset that was not asked to purge it.
+    fs::create_dir_all(quarantine.join("metadata")).unwrap();
+    fs::write(quarantine.join("metadata").join("keep.json"), b"{}").unwrap();
+    let report = reset(
+        &control,
+        &quarantine,
+        ResetScope {
+            purge_quarantine: false,
+        },
+    )
+    .unwrap();
+    assert!(report.lockdown_cleared);
+    assert!(quarantine.join("metadata").join("keep.json").exists());
+    assert!(!EmergencyControl::new(&quarantine).is_engaged());
+}
+
 /// Proves that change detection is produced by Tshell's own snapshot diff and
 /// still drives both classification and the distinct-file ransomware warning.
 #[tokio::test]
