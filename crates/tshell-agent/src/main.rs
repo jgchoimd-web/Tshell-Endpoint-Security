@@ -74,6 +74,26 @@ enum Command {
     },
     /// Print the ASCII banner and the scope statement.
     Banner,
+    /// Kernel-mediated pre-execution blocking (Linux, `enforce` feature).
+    ///
+    /// The kernel suspends each `execve` until Tshell answers. Requires
+    /// CAP_SYS_ADMIN. Enforcement ends when this process exits, because the
+    /// kernel then releases pending decisions as allow.
+    Enforce {
+        /// Mount points to enforce on. Marks are mount scoped.
+        #[arg(long = "mount", required = true)]
+        mounts: Vec<PathBuf>,
+        /// Acknowledge enforcing on the root mount. A fail-closed policy
+        /// covering `/` can make the machine unbootable.
+        #[arg(long)]
+        allow_root_mount: bool,
+        /// Allow what cannot be classified instead of denying it.
+        #[arg(long)]
+        fail_open: bool,
+        /// Per-decision budget. The calling process blocks for at most this.
+        #[arg(long, default_value_t = 2000)]
+        timeout_ms: u64,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -168,7 +188,79 @@ async fn main() -> Result<()> {
             print!("{}", banner::startup_banner(env!("CARGO_PKG_VERSION")));
             Ok(())
         }
+        Command::Enforce {
+            mounts,
+            allow_root_mount,
+            fail_open,
+            timeout_ms,
+        } => enforce(config, mounts, allow_root_mount, fail_open, timeout_ms).await,
     }
+}
+
+#[cfg(all(target_os = "linux", feature = "enforce"))]
+async fn enforce(
+    config: AgentConfig,
+    mounts: Vec<PathBuf>,
+    allow_root_mount: bool,
+    fail_open: bool,
+    timeout_ms: u64,
+) -> Result<()> {
+    use std::time::Duration;
+    use tshell_agent::enforce::{EnforcementPolicy, Enforcer, FailureMode};
+
+    // Lockdown outranks enforcement: an operator who hit the emergency stop
+    // must not have this open a new kernel decision path behind their back.
+    if let Some(lockdown) = emergency_control(&config).state()? {
+        bail!(
+            "emergency lockdown is engaged since {} ({}); refusing to start enforcement",
+            lockdown.engaged_at,
+            lockdown.reason
+        );
+    }
+
+    let state = AgentState::from_config(&config)?;
+    let policy = EnforcementPolicy {
+        mode: if fail_open {
+            FailureMode::Open
+        } else {
+            FailureMode::Closed
+        },
+        decision_timeout: Duration::from_millis(timeout_ms),
+        mounts,
+        allow_root_mount,
+        ..EnforcementPolicy::default()
+    };
+    let enforcer = Enforcer::new(policy, Arc::clone(&state.scanner), state.events.clone())?;
+
+    eprintln!(
+        "Kernel-mediated execution control is active. It stops the moment this\n\
+         process exits: the kernel then releases pending decisions as ALLOW.\n\
+         This is not an air gap and there is no Tshell code in ring 0."
+    );
+    tokio::select! {
+        result = enforcer.run() => result,
+        signal = tokio::signal::ctrl_c() => {
+            signal.context("cannot install shutdown signal handler")?;
+            eprintln!("enforcement stopped; executions are no longer being checked");
+            Ok(())
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "linux", feature = "enforce")))]
+async fn enforce(
+    _config: AgentConfig,
+    _mounts: Vec<PathBuf>,
+    _allow_root_mount: bool,
+    _fail_open: bool,
+    _timeout_ms: u64,
+) -> Result<()> {
+    bail!(
+        "kernel-mediated enforcement is Linux-only and needs the `enforce` feature: \
+         cargo build -p tshell-agent --features enforce. On Windows and macOS the \
+         equivalent requires a signed kernel driver or a managed Apple entitlement, \
+         neither of which this project ships."
+    )
 }
 
 fn emergency_control(config: &AgentConfig) -> EmergencyControl {

@@ -40,8 +40,15 @@ tower = { version = "0.5", features = ["util"] }
 name = "tshell-agent"
 path = "src/main.rs"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", optional = true }
+
 [features]
 default = []
+# Kernel-mediated pre-execution blocking through fanotify permission events.
+# Linux only, needs CAP_SYS_ADMIN at runtime, and is off by default because a
+# fail-closed execution policy can make a misconfigured machine unusable.
+enforce = ["dep:libc"]
 # Native desktop window built on the operating system's own webview
 # (WebView2, WKWebView, WebKitGTK). Off by default because Linux builds then
 # require WebKitGTK development packages, which would break a plain

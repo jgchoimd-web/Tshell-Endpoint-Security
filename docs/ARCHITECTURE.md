@@ -68,17 +68,25 @@ a change that restores both size and timestamps is only caught by the periodic
 full SHA-256 reconciliation pass, and nothing here can stop execution before a
 file is opened.
 
-| Platform | Portable MVP | Production enforcement path | Deployment constraint |
+| Platform | Portable MVP | Pre-execution enforcement | Status |
 | --- | --- | --- | --- |
-| Windows | Periodic snapshot diff and on-demand scan | ETW telemetry, AMSI providers, signed Filter Manager minifilter | Microsoft-assigned altitude, driver signing, HLK/HVCI validation |
-| Linux | Periodic snapshot diff and on-demand scan | `fanotify` permission events; optional eBPF/LSM telemetry and policy | root/CAP_SYS_ADMIN, kernel feature detection, queue-overflow handling |
-| macOS | Periodic snapshot diff and on-demand scan | Endpoint Security System Extension `AUTH`/`NOTIFY` events | Apple managed entitlement, Developer ID, notarization, user/MDM approval |
+| Windows | Periodic snapshot diff and on-demand scan | Signed Filter Manager minifilter; AMSI provider or WDAC policy generation as non-driver alternatives | **Not implemented.** Design only, in `platform/windows/kernel/`. Blocked on an EV certificate, Microsoft attestation signing, and an assigned altitude |
+| Linux | Periodic snapshot diff and on-demand scan | `fanotify` `FAN_OPEN_EXEC_PERM`; optional eBPF/LSM telemetry | **Implemented** behind the `enforce` feature. Kernel mediated, not kernel resident. Needs `CAP_SYS_ADMIN` |
+| macOS | Periodic snapshot diff and on-demand scan | Endpoint Security System Extension `AUTH` events | **Not implemented.** Requires an Apple managed entitlement, Developer ID, notarization, and user or MDM approval |
+
+There is no ARM EL3 path and there will not be one. EL3 is Secure Monitor firmware below the operating system, signed by the SoC vendor or OEM with keys fused at manufacture. No downloadable endpoint product occupies EL3 on a shipped device.
 
 Native callbacks should only identify an object, consult a bounded verdict cache, and allow/deny. Complex parsers and cloud requests never run on an OS authorization deadline.
 
 ## Failure behavior
 
-Consumer endpoints default to fail-open with a prominent degraded-state event if the sensor is unavailable or the decision deadline expires. A narrowly scoped enterprise policy may fail closed for known-malicious hashes or user-writable execution locations. Global fail-closed behavior is intentionally unsupported because it can deadlock or make a machine unbootable.
+Consumer endpoints default to fail-open with a prominent degraded-state event if the sensor is unavailable or the decision deadline expires.
+
+Global fail-closed is now available on Linux as an explicit operator choice, and its risks are real rather than theoretical: denying the wrong image can leave a machine unable to boot or be repaired. It is therefore off by default and constrained by three rules the implementation enforces rather than documents. Marks are mount scoped and the root mount is refused without an explicit acknowledgement flag. A recovery allowlist always permits the shell, service manager, login, and privilege-escalation binaries an operator needs to reach and stop the agent. The agent exempts its own executable, because a fail-closed decision on its own helper processes would deadlock against a verdict it has not yet returned.
+
+One boundary must not be misread. Fail-closed means "deny what cannot be classified **while the enforcer is answering**". It does not mean "deny if the enforcer is gone". When the process exits, the kernel closes the fanotify group and releases every outstanding permission event as *allow*. That is kernel behaviour and no user-space enforcer can override it; surviving enforcer death would require a signed kernel module, which this project does not ship.
+
+Windows and macOS have no equivalent today. The Windows path is a signed Filter Manager minifilter, designed but deliberately unimplemented in `platform/windows/kernel/`; on Windows a fail-closed policy is more dangerous still, because `IRP_MJ_CREATE` covers the paging path and system libraries rather than only execution.
 
 Quarantine uses content-addressed storage and separate metadata. Restore refuses destination collisions. Production hardening should add OS-backed key storage, encrypted quarantine containers, append-only remote audit replication, and signed TUF-style updates.
 

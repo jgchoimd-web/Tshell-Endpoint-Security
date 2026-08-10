@@ -4,6 +4,8 @@ pub mod config;
 #[cfg(feature = "desktop")]
 pub mod desktop;
 pub mod emergency;
+#[cfg(all(target_os = "linux", feature = "enforce"))]
+pub mod enforce;
 pub mod events;
 pub mod watcher;
 
