@@ -8,7 +8,7 @@
 %global __strip /bin/true
 
 Name:           tshell-endpoint-security
-Version:        %{?_version}%{!?_version:0.1.0}
+Version:        %{?_version}%{!?_version:0.2.0}
 Release:        1%{?dist}
 Summary:        Portable endpoint security agent with a local dashboard
 Summary(ko):    로컬 대시보드를 갖춘 포터블 엔드포인트 보안 에이전트

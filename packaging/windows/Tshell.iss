@@ -11,7 +11,7 @@
 ; explicitly avoids.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.0"
 #endif
 #ifndef SourceBinary
   #define SourceBinary "..\..\target\release\tshell-agent.exe"

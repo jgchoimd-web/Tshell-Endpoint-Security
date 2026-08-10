@@ -53,6 +53,20 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.2.0" date="2026-08-10">
+      <description>
+        <p>
+          Adds an emergency lockdown that closes the local API and survives a
+          restart, a reset that preserves quarantined files unless purging is
+          explicitly requested, and detection evidence shown in the dashboard.
+        </p>
+        <p>
+          Kernel-mediated pre-execution blocking is available in the system
+          package but not here: it needs CAP_SYS_ADMIN, which a Flatpak sandbox
+          cannot be granted.
+        </p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-08-09">
       <description>
         <p>

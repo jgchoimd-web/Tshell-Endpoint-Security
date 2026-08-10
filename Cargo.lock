@@ -2856,7 +2856,7 @@ dependencies = [
 
 [[package]]
 name = "tshell-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2888,7 +2888,7 @@ dependencies = [
 
 [[package]]
 name = "tshell-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aho-corasick",
  "chrono",
