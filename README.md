@@ -130,7 +130,19 @@ pnpm --dir frontend test
 pnpm --dir frontend build
 ```
 
-CI는 Ubuntu, Windows, macOS에서 Rust 검사와 테스트를 실행하고 별도로 대시보드를 검증합니다. EICAR 테스트 문자열은 실제 악성코드가 아닌 표준 무해 테스트 패턴이지만, 다른 보안 제품이 반응할 수 있으므로 격리된 테스트 디렉터리에서만 사용하십시오.
+기본 기능만으로는 `enforce`와 `desktop` 코드가 한 줄도 컴파일되지 않습니다. 두
+기능은 각각 실행 차단과 창 호스팅을 담당하므로 별도로 검사합니다. Linux에서
+`desktop`을 빌드하려면 WebKitGTK 개발 헤더(`libwebkit2gtk-4.1-dev`,
+`libgtk-3-dev`)가 필요합니다.
+
+```bash
+cargo check -p tshell-agent --features desktop --all-targets --locked
+cargo test -p tshell-agent --features enforce --all-targets --locked
+cargo clippy -p tshell-agent --features enforce --all-targets --locked -- -D warnings
+```
+
+CI는 Ubuntu, Windows, macOS에서 Rust 검사와 테스트를 실행하고, 같은 세 운영체제에서
+선택적 기능을 따로 빌드하며, 별도로 대시보드를 검증합니다. EICAR 테스트 문자열은 실제 악성코드가 아닌 표준 무해 테스트 패턴이지만, 다른 보안 제품이 반응할 수 있으므로 격리된 테스트 디렉터리에서만 사용하십시오.
 
 ## 구조와 보안 문서
 

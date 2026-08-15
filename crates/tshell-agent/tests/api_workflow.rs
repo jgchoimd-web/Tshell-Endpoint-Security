@@ -57,11 +57,20 @@ async fn authenticated_api_reports_degraded_and_scans_eicar() {
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let status: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status["protection_level"], "degraded");
-    assert_eq!(status["enforcement_available"], false);
+    // The capability must track the build rather than a hardcoded answer, or a
+    // build that genuinely can enforce would still report that it cannot. The
+    // rule is restated here instead of importing the constant, so that changing
+    // the constant alone cannot make this assertion agree with itself.
+    assert_eq!(
+        status["enforcement_available"],
+        cfg!(all(target_os = "linux", feature = "enforce"))
+    );
     assert_eq!(status["observation_mode"], "periodic_snapshot_diff");
     assert_eq!(status["native_security_api_required"], false);
     assert_eq!(status["vendor_verdict_required"], false);
     assert_eq!(status["layers"]["periodic_file_observation"], false);
+    // `serve` never holds a fanotify group, so the live layer stays false even
+    // when the capability above is true.
     assert_eq!(status["layers"]["pre_execution_blocking"], false);
     assert_eq!(status["layers"]["kernel_sensor"], false);
     assert_eq!(status["reconciliation_pending"], false);

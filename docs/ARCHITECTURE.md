@@ -86,6 +86,8 @@ Global fail-closed is now available on Linux as an explicit operator choice, and
 
 One boundary must not be misread. Fail-closed means "deny what cannot be classified **while the enforcer is answering**". It does not mean "deny if the enforcer is gone". When the process exits, the kernel closes the fanotify group and releases every outstanding permission event as *allow*. That is kernel behaviour and no user-space enforcer can override it; surviving enforcer death would require a signed kernel module, which this project does not ship.
 
+The status API keeps capability and live state as separate fields, because conflating them is how a dashboard ends up claiming protection it does not have. `enforcement_available` answers "could this build enforce on this platform", and is true only for a Linux binary compiled with the `enforce` feature. `layers.pre_execution_blocking` answers "is this process blocking executions right now", and is always false for `serve`: enforcement lives in the separate `enforce` command, which owns its own fanotify group. A machine running both therefore reports an available capability from an API that is itself enforcing nothing.
+
 Windows and macOS have no equivalent today. The Windows path is a signed Filter Manager minifilter, designed but deliberately unimplemented in `platform/windows/kernel/`; on Windows a fail-closed policy is more dangerous still, because `IRP_MJ_CREATE` covers the paging path and system libraries rather than only execution.
 
 Quarantine uses content-addressed storage and separate metadata. Restore refuses destination collisions. Production hardening should add OS-backed key storage, encrypted quarantine containers, append-only remote audit replication, and signed TUF-style updates.

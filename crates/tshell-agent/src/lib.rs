@@ -31,6 +31,17 @@ use crate::{
     events::{AgentEventKind, EventStore, detection_count},
 };
 
+/// Whether this binary contains a kernel-mediated pre-execution enforcement
+/// path at all.
+///
+/// This is a build capability, not a running state. `serve` never enforces —
+/// enforcement is the separate `enforce` command holding its own fanotify
+/// group — so a true value here means "this build could enforce if an operator
+/// started it", never "executions are being blocked right now". The live layer
+/// is reported separately as `layers.pre_execution_blocking`, which stays false
+/// for the serving process.
+pub const ENFORCEMENT_AVAILABLE: bool = cfg!(all(target_os = "linux", feature = "enforce"));
+
 /// Observation health. Every field is read by `/api/status`, so the values must
 /// describe what the sensor actually covers rather than what it intends to.
 #[derive(Debug, Default)]

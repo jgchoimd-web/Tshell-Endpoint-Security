@@ -85,6 +85,9 @@ struct StatusResponse {
     platform: &'static str,
     uptime_seconds: u64,
     protection_level: &'static str,
+    /// Whether *this build on this platform* can enforce at all, which is not
+    /// the same as enforcing right now. `layers.pre_execution_blocking` reports
+    /// the live layer; this reports the capability behind it.
     enforcement_available: bool,
     watcher_active: bool,
     watcher_degraded: bool,
@@ -382,7 +385,7 @@ async fn status(State(state): State<AgentState>) -> Json<StatusResponse> {
         platform: std::env::consts::OS,
         uptime_seconds: state.started.elapsed().as_secs(),
         protection_level: state.protection_level(),
-        enforcement_available: false,
+        enforcement_available: crate::ENFORCEMENT_AVAILABLE,
         watcher_active,
         watcher_degraded,
         observation_mode: "periodic_snapshot_diff",
@@ -401,6 +404,9 @@ async fn status(State(state): State<AgentState>) -> Json<StatusResponse> {
             periodic_file_observation: watcher_active && !reconciliation_pending,
             real_time_file_observation: false,
             reversible_quarantine: true,
+            // Layers describe what is live in *this* process. `serve` holds no
+            // fanotify group, so it blocks nothing even in an `enforce` build;
+            // the capability is reported by `enforcement_available` instead.
             pre_execution_blocking: false,
             kernel_sensor: false,
         },

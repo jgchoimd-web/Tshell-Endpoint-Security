@@ -31,6 +31,45 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  # The jobs above build default features only, which leaves `enforce` and
+  # `desktop` — the two most safety-critical code paths in the agent —
+  # uncompiled and untested. Neither is on by default, so nothing else here
+  # would notice them breaking.
+  optional-features:
+    name: Optional features / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      # wry/tao render through the operating system's own webview. WebView2 and
+      # WKWebView ship with the runners; only Linux needs headers installed.
+      - name: WebKitGTK development headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev
+      - name: Desktop window build
+        run: cargo check -p tshell-agent --features desktop --all-targets --locked
+      - name: Desktop window lint
+        if: runner.os == 'Linux'
+        run: cargo clippy -p tshell-agent --features desktop --all-targets --locked -- -D warnings
+      # Enforcement is Linux-only. Building it elsewhere still checks that the
+      # "not supported on this platform" fallback in main.rs keeps compiling.
+      - name: Enforcement build
+        run: cargo check -p tshell-agent --features enforce --all-targets --locked
+      - name: Enforcement tests
+        if: runner.os == 'Linux'
+        run: cargo test -p tshell-agent --features enforce --all-targets --locked
+      - name: Enforcement lint
+        if: runner.os == 'Linux'
+        run: cargo clippy -p tshell-agent --features enforce --all-targets --locked -- -D warnings
+
   frontend:
     name: Dashboard
     runs-on: ubuntu-latest
